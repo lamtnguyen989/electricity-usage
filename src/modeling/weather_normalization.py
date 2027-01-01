@@ -127,3 +127,44 @@ def change_with_normalization(normalized_df: pd.DataFrame, year: int, baseline=B
     delta = normalized_df[f"mw_{year}"] - normalized_df[f"mw_{baseline}"]
     return delta.groupby(normalized_df["hour"]).mean().rename(f"delta_{year}")
 
+
+
+def yearly_weather_effect(df: pd.DataFrame, preds: pd.DataFrame, years: list[int]) -> pd.DataFrame:
+    """
+    Per year: how harsh the weather was, raw vs weather-normalized mean load, and the gap between them
+    - heating/cooling_kdeg_hrs : total degree-hours below/above 65°F, in thousands
+    - weather_effect_mw        : raw - normalized (> 0: that year's weather pushed load up)
+    """
+    obs = df[df["usable"]]
+    table = obs.groupby("year").agg(
+        heating_kdeg_hrs=("heating_degrees", "sum"),
+        cooling_kdeg_hrs=("cooling_degrees", "sum"),
+        min_temp=("temperature_2m", "min"),
+        max_temp=("temperature_2m", "max"),
+        raw_mean_mw=("mw", "mean"),
+    ).loc[years]
+    table[["heating_kdeg_hrs", "cooling_kdeg_hrs"]] /= 1000
+    table["norm_mean_mw"] = [float(preds[f"mw_{y}"].mean()) for y in years]   # XGBoost predicts float32
+    table["weather_effect_mw"] = table["raw_mean_mw"] - table["norm_mean_mw"]
+    return table
+
+def monthly_weather_effect(df: pd.DataFrame, preds: pd.DataFrame, year: int) -> pd.DataFrame:
+    """
+    One year by month: actual vs that year's model on the common weather (same month), plus how the
+    month's heating/cooling degrees (mean per hour) compare with the all-years average
+    """
+    obs = df[df["usable"]]
+    o = obs[obs["year"] == year]
+    month = lambda d: d["date"].dt.month
+
+    table = pd.DataFrame({
+        f"actual_{year}":     o.groupby(month(o))["mw"].mean(),
+        f"normalized_{year}": preds.groupby(month(preds))[f"mw_{year}"].mean().astype(float),
+        f"heat_deg_{year}":   o.groupby(month(o))["heating_degrees"].mean(),
+        "heat_deg_avg":       obs.groupby(month(obs))["heating_degrees"].mean(),
+        f"cool_deg_{year}":   o.groupby(month(o))["cooling_degrees"].mean(),
+        "cool_deg_avg":       obs.groupby(month(obs))["cooling_degrees"].mean(),
+    }).rename_axis("month")
+    table.insert(2, "weather_effect_mw", table[f"actual_{year}"] - table[f"normalized_{year}"])
+    return table
+
