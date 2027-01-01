@@ -6,8 +6,10 @@ import numpy as np
 import pandas as pd
 import xgboost as xgb
 from sklearn.model_selection import GroupKFold
+from joblib import Parallel, cpu_count, delayed
 
 import sys
+import time
 from .features import MODEL_FEATURES
 
 DEFAULT_SEED = 2027
@@ -107,10 +109,10 @@ def fit_year_regression_model(
     groups = _grouping_week(train_df)
     for fit_idx, val_idx in GroupKFold(n_splits=cv_folds).split(X, y, groups):
         # Fitting the regression model
-        fit_model = fit_model(X.iloc[fit_idx], y.iloc[fit_idx], params, sample_weight=None)
+        fold_model = fit_model(X.iloc[fit_idx], y.iloc[fit_idx], params, sample_weight=None)
 
         # Predict the fitted on of out-of-fold data for validation
-        preds.iloc[val_idx] = fit_model.predict(X.iloc[val_idx])
+        preds.iloc[val_idx] = fold_model.predict(X.iloc[val_idx])
 
     # Collection model metrics
     residual = y - preds
@@ -162,8 +164,44 @@ def change_with_normalization(normalized_df: pd.DataFrame, year: int, baseline=B
     return delta.groupby(normalized_df["hour"]).mean().rename(f"delta_{year}")
 
 # ----------------------------------------
-# Bootstrap model to get confidence intervals
+# Bootstrap model to quantify model sensitivity
 # ----------------------------------------
+
+
+def _week_indexing(train_df: pd.DataFrame) -> tuple[np.ndarray, int]:
+    """
+    Label each row with its week's position among the year's training weeks, and count the weeks
+    """
+    idx, weeks = pd.factorize(_grouping_week(train_df), sort=True)
+    return idx, len(weeks)
+
+
+def _draw_week_counts(n_weeks: int, rng: np.random.Generator) -> np.ndarray:
+    """
+    How many times each week is drawn when sampling n_weeks weeks with replacement
+    """
+    return rng.multinomial(n_weeks, np.full(n_weeks, 1 / n_weeks))
+
+def _bootstrap_chunk(
+    tasks: list[tuple[int, int, np.ndarray]],
+    trains: dict[int, tuple[pd.DataFrame, pd.Series, np.ndarray]],
+    weather: pd.DataFrame,
+    params: dict,
+) -> list[pd.DataFrame]:
+    """
+    Worker: fit and predict a batch of (boot, year, week_counts) tasks with the shared steps
+    """
+    hours = weather["hour"].to_numpy()
+    out = []
+    for b, year, counts in tasks:
+        X, y, week_idx = trains[year]
+        model = fit_model(X, y, params, sample_weight=counts[week_idx].astype(float))
+        pred = pd.Series(evaluate_weather_normalization(model, weather))
+        by_hour = pred.groupby(hours).mean()
+        out.append(pd.DataFrame({
+            "boot": b, "year": year, "hour": by_hour.index, "mw_hour": by_hour.to_numpy(), "mw_mean": pred.mean(),
+        }))
+    return out
 
 def bootstrap_weather_normalization(
     df: pd.DataFrame,
@@ -181,7 +219,32 @@ def bootstrap_weather_normalization(
     rng = np.random.default_rng(seed=seed)
     weather = common_weather(df, weather_years)
 
-    pass
+    # Sharding the work
+    training_info, n_weeks = {}, {}
+    for year in years:
+        training_df = training_data(df, year)
+        idx, n_weeks[year] = _week_indexing(training_df)
+        training_info[year] = (training_df[MODEL_FEATURES], training_df["mw"], idx)
+
+    tasks = [(b, y, _draw_week_counts(n_weeks[y], rng)) for b in range(n_boot) for y in years]
+
+    # Fitting bootstrappings in parallel
+    fit_params = {"n_jobs": 1, **(params or {})} 
+    workers = n_workers if n_workers > 0 else cpu_count()
+    n_chunks = workers * 4   # a few chunks per worker for load balancing
+    chunks = [tasks[i::n_chunks] for i in range(n_chunks) if tasks[i::n_chunks]]
+
+    t0 = time.time()
+    results = Parallel(n_jobs=n_workers, verbose=10 if verbose else 0)(
+        delayed(_bootstrap_chunk)(chunk, training_info, weather, fit_params) for chunk in chunks
+    )
+    if verbose:
+        print(f"{len(tasks)} fits took {time.time() - t0:.0f}s.", file=sys.stderr)
+
+    # Collect and sort bootstraping draws
+    draws = pd.concat([r for chunk in results for r in chunk], ignore_index=True)
+    return draws.sort_values(["boot", "year", "hour"]).reset_index(drop=True)
+
 
 # ----------------------------------------
 # Quantify the weather effect through the models
