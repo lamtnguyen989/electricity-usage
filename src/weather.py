@@ -43,7 +43,7 @@ def download_zone_weather(
     Download hourly weather from `n_counties` in the zone
     """
     # Already available checks
-    dest = out_dir/f"openmeteo_{zone}_{n_counties}counties_{start_date}_{end_date}.csv"
+    dest = out_dir/f"openmeteo_{zone}_{n_counties}_counties_{start_date}_{end_date}.csv"
     if dest.exists() and not overwrite:
         print(f"Skipping {dest.name}, already exists")
         return dest
