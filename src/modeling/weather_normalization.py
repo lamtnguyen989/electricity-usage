@@ -14,6 +14,10 @@ DEFAULT_SEED = 2027
 
 BASELINE_YEAR = 2019
 
+# ----------------------------------------
+# Regression model
+# ----------------------------------------
+
 XGB_DEFAULT_PARAMS = dict(
     tree_method = "hist",
     grow_policy = "lossguide",  # split at nodes with highest loss change (leaf-wise growth)
@@ -38,6 +42,44 @@ def make_regression_model(params: dict | None=None, verbose: bool=False) -> xgb.
 
     return xgb.XGBRegressor(**{**XGB_DEFAULT_PARAMS, **(params or {})})
 
+# ----------------------------------------
+# Helper methods
+# ----------------------------------------
+
+def training_data(df: pd.DataFrame, year: int) -> pd.DataFrame:
+    """
+    Getting usable data from the frame to to use as training data
+    """
+    return df[(df["year"] == year) & df["usable"]].reset_index(drop=True)
+
+def fit_model(
+    X: pd.DataFrame,
+    y: pd.Series,
+    params: dict | None = None,
+    sample_weight: np.ndarray | None = None
+) -> xgb.XGBRegressor:
+    """
+    Fitting wrapper methods mainly to decide wether or not to sample weights
+    """
+    return make_regression_model(params).fit(X,y, sample_weight=sample_weight)
+
+def evaluate_weather_normalization(model: xgb.XGBRFRegressor, weather: pd.DataFrame) -> np.ndarray:
+    """
+    Evaluate weather-normalized load
+    """
+    return model.predict(weather[MODEL_FEATURES]).astype(float)
+
+def common_weather(df: pd.DataFrame, years: list[int]):
+    """
+    Filter for all data in which all features are available in the year range
+    """
+    w = df[df["year"].isin(years) & df[MODEL_FEATURES].notna().all(axis=1)]
+    return w.reset_index(drop=True)
+
+# ----------------------------------------
+# Base regression modeling
+# ----------------------------------------
+
 def _grouping_week(df: pd.DataFrame) -> pd.Series:
     """
     Grouping whole week together so CV-folds hold out contiguous weeks
@@ -55,7 +97,7 @@ def fit_year_regression_model(
         Return the model and its metrics
     """
     # Filtering usable year data for training
-    train_df = df[(df["year"] == year) & df["usable"]].reset_index(drop=True)
+    train_df = training_data(df, year)
 
     # Targets and features
     X, y = train_df[MODEL_FEATURES], train_df["mw"]
@@ -65,11 +107,10 @@ def fit_year_regression_model(
     groups = _grouping_week(train_df)
     for fit_idx, val_idx in GroupKFold(n_splits=cv_folds).split(X, y, groups):
         # Fitting the regression model
-        model = make_regression_model(params)
-        model.fit(X.iloc[fit_idx], y.iloc[fit_idx])
+        fit_model = fit_model(X.iloc[fit_idx], y.iloc[fit_idx], params, sample_weight=None)
 
         # Predict the fitted on of out-of-fold data for validation
-        preds.iloc[val_idx] = model.predict(X.iloc[val_idx])
+        preds.iloc[val_idx] = fit_model.predict(X.iloc[val_idx])
 
     # Collection model metrics
     residual = y - preds
@@ -84,16 +125,9 @@ def fit_year_regression_model(
         "bias_mw":              float(residual.mean()),
         "r2":                   float(1 - (residual ** 2).sum() / ((y - y.mean()) ** 2).sum())
     }
-    model = make_regression_model(params).fit(X, y)
+    model = fit_model(X, y, params, sample_weight=None)
 
     return model, metrics
-
-def common_weather(df: pd.DataFrame, years: list[int]):
-    """
-    Filter for all data in which all features are available in the year range
-    """
-    w = df[df["year"].isin(years) & df[MODEL_FEATURES].notna().all(axis=1)]
-    return w.reset_index(drop=True)
 
 def fit_weather_normalization(
     df: pd.DataFrame, 
@@ -114,7 +148,7 @@ def fit_weather_normalization(
     for year in years:
         model, year_metrics = fit_year_regression_model(df, year, cv_folds, params)
         
-        normalizations[f"mw_{year}"] = model.predict(weather[MODEL_FEATURES])
+        normalizations[f"mw_{year}"] = evaluate_weather_normalization(model, weather)
         metrics.append(year_metrics)
         models[year] = model
 
@@ -127,7 +161,31 @@ def change_with_normalization(normalized_df: pd.DataFrame, year: int, baseline=B
     delta = normalized_df[f"mw_{year}"] - normalized_df[f"mw_{baseline}"]
     return delta.groupby(normalized_df["hour"]).mean().rename(f"delta_{year}")
 
+# ----------------------------------------
+# Bootstrap model to get confidence intervals
+# ----------------------------------------
 
+def bootstrap_weather_normalization(
+    df: pd.DataFrame,
+    years: list[int],
+    weather_years: list[int],
+    n_boot: int=200,
+    params: dict | None=None,
+    seed: int=DEFAULT_SEED,
+    n_workers: int=1,
+    verbose: bool=True,
+) -> pd.DataFrame:
+    """
+    Block bootstrap draws of normalized loads 
+    """
+    rng = np.random.default_rng(seed=seed)
+    weather = common_weather(df, weather_years)
+
+    pass
+
+# ----------------------------------------
+# Quantify the weather effect through the models
+# ----------------------------------------
 
 def yearly_weather_effect(df: pd.DataFrame, preds: pd.DataFrame, years: list[int]) -> pd.DataFrame:
     """
