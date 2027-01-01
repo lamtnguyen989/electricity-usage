@@ -1,0 +1,10 @@
+numpy
+pandas
+gridstatus
+requests
+pytz
+plotly
+pyarrow
+ipykernel
+kaleido
+nbformat
