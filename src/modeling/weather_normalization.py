@@ -246,6 +246,66 @@ def bootstrap_weather_normalization(
     return draws.sort_values(["boot", "year", "hour"]).reset_index(drop=True)
 
 
+def change_curves_stats(curves: pd.DataFrame) -> pd.DataFrame:
+    """
+    Statistics of the change-curves data
+    """
+    mean, low = curves.mean(axis=1), curves.min(axis=1)
+    return pd.DataFrame(
+        {
+            "delta_mean_mw" : mean,
+            "delta_min_mw" : low,
+            "delta_flatness" : low/mean
+        }
+    )
+
+def _model_delta_curves(normalizations_df: pd.DataFrame, years: list[int], baseline: int) -> pd.DataFrame:
+    """
+    Computing the change curves of the main model fit
+    """
+    curves = {year: change_with_normalization(normalizations_df, year, baseline) for year in years}
+    return pd.DataFrame(curves).T.rename_axis("year")
+
+def _bootstrap_delta_curves(draws: pd.DataFrame, baseline: int) -> pd.DataFrame:
+    """
+    The change curves with respect to baseline year computed from bootstrapping draws
+    """
+    wide = draws.pivot_table(index=["boot", "year"], columns="hour", values="mw_hour")
+    return wide.sub(wide.xs(baseline, level="year"), level="boot")
+
+def summarize_bootstraping(
+    draws: pd.DataFrame,
+    normalizations: pd.DataFrame,
+    years: list[int],
+    baseline: int=BASELINE_YEAR,
+    confidence_level: float=0.95
+) -> pd.DataFrame:
+    """
+    Summarizing bootstraping distributions to produce confidence intervals
+    """
+    # Deriving quantile range from the confidence level
+    quantile_low, quantile_high = (1-confidence_level)/2, 1-(1-confidence_level)/2
+
+    # Bootstrap distributions
+    bootstrap_stats = change_curves_stats(_bootstrap_delta_curves(draws, baseline))
+    bootstrap_stats["norm_mean_mw"] = draws.groupby(["boot", "year"])["mw_mean"].first()
+    lo = bootstrap_stats.groupby("year").quantile(quantile_low)
+    hi = bootstrap_stats.groupby("year").quantile(quantile_high)
+
+    # Delta estimates from the main fit
+    weather_norm_delta_stats = change_curves_stats(_model_delta_curves(normalizations, years, baseline))
+    weather_norm_delta_stats["norm_mean_mw"] = [float(normalizations[f"mw_{y}"].mean()) for y in years]
+
+    # Confidence interval table
+    cols = ["norm_mean_mw", "delta_mean_mw", "delta_min_mw", "delta_flatness"]
+    out = {}
+    for col in cols:
+        out[col] = weather_norm_delta_stats[col]
+        out[f"{col}_lo"] = lo[col]
+        out[f"{col}_hi"] = hi[col]
+    table = pd.DataFrame(out).loc[years]
+    return table.drop(index=baseline, errors="ignore")
+
 # ----------------------------------------
 # Quantify the weather effect through the models
 # ----------------------------------------
