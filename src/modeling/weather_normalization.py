@@ -306,6 +306,29 @@ def summarize_bootstraping(
     table = pd.DataFrame(out).loc[years]
     return table.drop(index=baseline, errors="ignore")
 
+def hourly_delta_confidence_interval(
+    draws: pd.DataFrame,
+    normalizations: pd.DataFrame,
+    year: int,
+    baseline: int=BASELINE_YEAR,
+    confidence_level: float=0.95
+) -> pd.DataFrame:
+    """
+    Plotting the hourly change confidence interval
+    """
+    # Deriving quantile range from the confidence level
+    quantile_low, quantile_high = (1-confidence_level)/2, 1-(1-confidence_level)/2
+
+    bootstrap_diff_curves = _bootstrap_delta_curves(draws, baseline).xs(year, level="year")
+    normalization_change_curves = change_with_normalization(normalizations, year, baseline)
+    return pd.DataFrame(
+        {
+            "normalized_delta"  : normalization_change_curves, 
+            "lo"                : bootstrap_diff_curves.quantile(quantile_low), 
+            "hi"                : bootstrap_diff_curves.quantile(quantile_high)
+        }
+    ).rename_axis("hour")
+
 # ----------------------------------------
 # Quantify the weather effect through the models
 # ----------------------------------------
