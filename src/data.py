@@ -15,6 +15,7 @@ CURRENT_YEAR = 2026
 ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = ROOT/"data"/"raw"
 CLEAN_DIR = ROOT/"data"/"cleaned"
+RESULTS_DIR = ROOT/"data"/"results"
 
 # EIA data formattings
 EIA_TIME_FORMAT = "%m/%d/%Y %I:%M:%S %p" # i.e. 1/13/2026 12:00:00 AM
